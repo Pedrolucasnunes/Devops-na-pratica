@@ -1,0 +1,171 @@
+name: CD
+
+# Entrega contínua: todo merge na main passa pelo CI completo, gera UMA imagem,
+# faz scan de segurança, publica no GitHub Container Registry, faz deploy em
+# staging e, após aprovação manual, promove a MESMA imagem para produção.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false # nunca interrompe um deploy pela metade
+
+env:
+  IMAGE_NAME: ghcr.io/pedrolucasnunes/taskflow-api
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publicar imagem (GHCR)
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Definir versão e tag da imagem
+        id: meta
+        run: |
+          VERSION="$(node -p "require('./package.json').version")-${{ github.run_number }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE_NAME}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Versão: ${VERSION} | Imagem: ${IMAGE_NAME}:sha-${SHORT_SHA}"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login no GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build (carrega localmente para o scan antes de publicar)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ steps.meta.outputs.image }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
+            GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan de vulnerabilidades (Grype) - bloqueia CVE crítica com correção
+        id: scan
+        uses: anchore/scan-action@v6
+        with:
+          image: ${{ steps.meta.outputs.image }}
+          fail-build: true
+          severity-cutoff: critical
+          only-fixed: true
+
+      - name: Enviar resultado do scan para a aba Security
+        if: always() && steps.scan.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+
+      - name: Gerar SBOM (lista de componentes da imagem)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.meta.outputs.image }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+
+      - name: Publicar imagem
+        run: |
+          docker push "${{ steps.meta.outputs.image }}"
+          docker tag "${{ steps.meta.outputs.image }}" "${IMAGE_NAME}:edge"
+          docker push "${IMAGE_NAME}:edge"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.spdx.json
+
+  deploy-staging:
+    name: Deploy em staging (Kubernetes)
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Criar cluster Kubernetes (kind)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: staging
+
+      - name: Login no GHCR e download da imagem publicada
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "${{ needs.publish.outputs.image }}"
+          kind load docker-image "${{ needs.publish.outputs.image }}" --name staging
+
+      - name: Deploy com rolling update, smoke test e rollback automático
+        run: ./scripts/deploy-k8s.sh staging "${{ needs.publish.outputs.image }}" "${{ needs.publish.outputs.version }}"
+
+      - name: Logs da aplicação em staging
+        if: always()
+        run: kubectl -n taskflow-staging logs -l app.kubernetes.io/name=taskflow-api --tail=50 --prefix || true
+
+  deploy-production:
+    name: Deploy em produção (aprovação manual)
+    needs: [publish, deploy-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Criar cluster Kubernetes (kind)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: production
+
+      - name: Login no GHCR e download da MESMA imagem testada em staging
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "${{ needs.publish.outputs.image }}"
+          kind load docker-image "${{ needs.publish.outputs.image }}" --name production
+
+      - name: Deploy em produção
+        run: ./scripts/deploy-k8s.sh production "${{ needs.publish.outputs.image }}" "${{ needs.publish.outputs.version }}"
+
+      - name: Promover imagem (tags stable e de versão)
+        run: |
+          docker buildx imagetools create \
+            -t "${IMAGE_NAME}:stable" \
+            -t "${IMAGE_NAME}:v${{ needs.publish.outputs.version }}" \
+            "${{ needs.publish.outputs.image }}"
+
+      - name: Criar release no GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ needs.publish.outputs.version }}" \
+            --target "${GITHUB_SHA}" \
+            --title "TaskFlow API v${{ needs.publish.outputs.version }}" \
+            --notes "Imagem: \`${IMAGE_NAME}:v${{ needs.publish.outputs.version }}\` (${{ needs.publish.outputs.image }}). Aprovada em staging e implantada em produção pelo pipeline de CD." \
+            --generate-notes

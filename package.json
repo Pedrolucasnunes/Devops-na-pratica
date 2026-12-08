@@ -1,6 +1,6 @@
 {
   "name": "taskflow-api",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "API REST de gerenciamento de tarefas - Projeto DevOps na Prática (PUCRS)",
   "main": "src/server.js",
   "scripts": {
@@ -8,15 +8,20 @@
     "dev": "node --watch src/server.js",
     "lint": "eslint .",
     "test": "jest",
-    "test:coverage": "jest --coverage"
+    "test:coverage": "jest --coverage",
+    "audit": "npm audit --omit=dev --audit-level=high"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "author": "Pedro Lucas Fonseca Nunes",
   "license": "MIT",
   "dependencies": {
-    "express": "^4.21.1"
+    "express": "^4.21.1",
+    "helmet": "^8.3.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
+    "prom-client": "^15.1.3"
   },
   "devDependencies": {
     "@eslint/js": "^9.14.0",
@@ -27,9 +32,17 @@
   },
   "jest": {
     "testEnvironment": "node",
-    "collectCoverageFrom": ["src/**/*.js", "!src/server.js"],
+    "collectCoverageFrom": [
+      "src/**/*.js",
+      "!src/server.js"
+    ],
     "coverageThreshold": {
-      "global": { "branches": 80, "functions": 80, "lines": 80, "statements": 80 }
+      "global": {
+        "branches": 80,
+        "functions": 80,
+        "lines": 80,
+        "statements": 80
+      }
     }
   }
 }
