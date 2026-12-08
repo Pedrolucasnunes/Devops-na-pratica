@@ -1,0 +1,33 @@
+groups:
+  - name: taskflow-api
+    rules:
+      - alert: TaskflowApiFora
+        expr: up{job="taskflow-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TaskFlow API fora do ar"
+          description: "O Prometheus não consegue coletar métricas da API há mais de 1 minuto."
+
+      - alert: TaskflowTaxaDeErroAlta
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mais de 5% das requisições com erro 5xx"
+          description: "Taxa de erro 5xx acima de 5% nos últimos 5 minutos."
+
+      - alert: TaskflowLatenciaAlta
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latência p95 acima de 500 ms"
+          description: "95% das requisições estão levando mais de 500 ms."

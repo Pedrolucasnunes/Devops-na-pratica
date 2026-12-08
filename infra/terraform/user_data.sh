@@ -1,15 +1,14 @@
 #!/bin/bash
-# Bootstrap da instância: instala Docker e sobe a API.
-# Na Fase 1 a imagem é construída a partir do repositório; na Fase 2 (CD)
-# passará a ser baixada do ECR.
+# Bootstrap da instância: instala Docker e sobe a API a partir da imagem
+# publicada pelo pipeline de CD no GitHub Container Registry (tag stable =
+# última versão aprovada em produção).
 set -euxo pipefail
 
 dnf update -y
-dnf install -y docker git
+dnf install -y docker
 systemctl enable --now docker
 
-git clone https://github.com/Pedrolucasnunes/devops-na-pratica.git /opt/taskflow
-cd /opt/taskflow
-docker build -t taskflow-api:latest .
 docker run -d --restart unless-stopped --name taskflow-api \
-  -p 80:${app_port} -e PORT=${app_port} taskflow-api:latest
+  --read-only --security-opt no-new-privileges:true \
+  -p 80:${app_port} -e PORT=${app_port} -e APP_ENV=production \
+  ghcr.io/pedrolucasnunes/taskflow-api:stable
