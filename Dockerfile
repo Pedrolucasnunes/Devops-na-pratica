@@ -2,13 +2,13 @@
 # Imagem de produção da TaskFlow API (multi-stage, sem ferramentas de build no final)
 
 # Estágio 1: instala só as dependências de produção
-FROM node:22-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 # Estágio 2: imagem final enxuta
-FROM node:22-alpine AS runtime
+FROM node:26-alpine AS runtime
 ARG APP_VERSION=dev
 ARG GIT_SHA=local
 LABEL org.opencontainers.image.title="taskflow-api" \
