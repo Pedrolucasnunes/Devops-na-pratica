@@ -94,7 +94,7 @@ jobs:
           docker tag "${{ steps.meta.outputs.image }}" "${IMAGE_NAME}:edge"
           docker push "${IMAGE_NAME}:edge"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom.spdx.json
